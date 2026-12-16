@@ -141,6 +141,9 @@ import win.util.tray;
 mainForm.tray = win.util.tray(mainForm)  
 mainForm.tray.tip = "ImTip：桌面助手" //设置鼠标提示 
 
+import app.imeWatch;
+var stopImeWatch = app.imeWatch.attach(mainForm,imeBar,config.setting.adaptiveWatch);
+
 //响应托盘消息
 mainForm.onTrayMessage = {
 	[0x205/*_WM_RBUTTONUP*/] = function(wParam){ 
@@ -470,3 +473,4 @@ mainForm.onMouseDown  = function(wParam,lParam){
 }
 
 win.loopMessage();
+stopImeWatch();

@@ -1,0 +1,165 @@
+﻿import win.ui;
+
+namespace app.imeWatch;
+
+// 只接管调度。前台窗口、光标、输入法和显示规则仍由 stateBar 检查。
+attach = function(form,bar,enabled){
+	var watch = bar.imeWatch;
+	var wakeMessage = ::RegisterWindowMessage("ImTip.AdaptiveImeWatch");
+	var setHook = ::User32.api("SetWinEventHook","addr(INT,INT,addr,pointer,INT,INT,INT)");
+	var hooks = {};
+	var trayHook,callback,timer,period;
+	var pending,trayChanged,targetChanged;
+	var fastSince,lastActivity;
+	var tick = ..time.tick;
+	var lastInput = {INT size=8;INT time};
+	var retryDelays = {12;25;50;100};
+	var retry;
+
+	var stopTimer = function(){
+		form.clearInterval(timer);
+		timer = null;
+		period = null;
+		retry = null;
+	}
+
+	var check = function(){
+		var prev = bar.imePrevState;
+		var shown = prev && prev.showTime;
+		bar.checkImeState();
+		prev = bar.imePrevState;
+		var now = tick();
+		if(prev && prev.showTime && (prev.showTime != shown)){
+			lastActivity,fastSince = now,now;
+			retry = null;
+		}
+		var before = lastInput.time;
+		var ok,info = ::User32.GetLastInputInfo(lastInput);
+		if(ok && before != info.time){
+			lastInput.time = info.time;
+			lastActivity = now;
+		}
+		if(now - lastActivity >= 30000){
+			// 显示超时由 checkImeState 处理，不能把尚未到期的提示留在屏幕上。
+			if(bar.hide || !bar.timeout) return false;
+		}
+		var delay = (now-fastSince < 500) ? 20 : ((now-lastActivity < 1500) ? 40 : 50);
+		if(retry){
+			delay = ..math.min(delay,retryDelays[retry]);
+			retry = (retry < #retryDelays) ? retry+1 : null;
+		}
+		return delay;
+	}
+
+	var poll = function(){
+		var delay = check();
+		if(!delay){
+			timer = null;
+			period = null;
+			return false;
+		}
+		if(delay != period){
+			period = delay;
+			return delay;
+		}
+	}
+
+	var wake = function(){
+		if(!timer || targetChanged){
+			fastSince = tick();
+			lastActivity = fastSince;
+		}
+		if(targetChanged) retry = null;
+		if(trayChanged) retry = 1;
+		pending,trayChanged,targetChanged = false,false,false;
+		var delay = check();
+		if(!delay) return stopTimer();
+		if(!timer) timer = form.setInterval(poll,delay);
+		elseif(delay != period) form.changeInterval(timer,delay);
+		period = delay;
+	}
+
+	form.wndproc = {
+		[wakeMessage] = function(){
+			if(pending) wake();
+			return 0;
+		}
+	}
+
+	var onEvent = function(hook,event,hwnd,obj){
+		if(!hwnd || !#hooks) return;
+		if(event == 0x800C/*_EVENT_OBJECT_NAMECHANGE*/){
+			if(hook != trayHook || ..win.getClass(hwnd) != "Windows.UI.Input.InputSite.WindowClass") return;
+			trayChanged = true;
+		}
+		else {
+			var focus = event == 3/*_EVENT_SYSTEM_FOREGROUND*/ || event == 0x8005/*_EVENT_OBJECT_FOCUS*/;
+			if(!focus && obj != -8/*_OBJID_CARET*/) return;
+			// 光标闪烁和移动都会产生 HIDE/SHOW，不据此重置空闲时间。
+			if(!timer && !focus && event != 0x800B && event != 0x8000) return;
+			var foreground = ..win.getForeground();
+			if(hwnd != foreground && !..win.isChild(foreground,hwnd)) return;
+			if(focus) targetChanged = true;
+		}
+		if(!pending) pending = ::PostMessage(form.hwnd,wakeMessage,0,0);
+	}
+
+	var bindTray = function(){
+		if(trayHook) ::User32.UnhookWinEvent(trayHook);
+		trayHook = null;
+		var tray = ..win.find("Shell_TrayWnd");
+		if(tray && callback){
+			trayHook = setHook(0x800C,0x800C,0,callback,..win.getProcessId(tray),0,2/*_WINEVENT_SKIPOWNPROCESS*/);
+		}
+	}
+
+	var stop = function(){
+		stopTimer();
+		pending,trayChanged,targetChanged = false,false,false;
+		for(i,hook in hooks) ::User32.UnhookWinEvent(hook);
+		hooks = {};
+		if(trayHook) ::User32.UnhookWinEvent(trayHook);
+		trayHook,callback = null,null;
+	}
+
+	var start = function(){
+		callback = ..raw.tostdcall(onEvent,"void(addr,INT,addr,int,int,INT,INT)");
+		for(i,event in {3;0x8005;0x8000;0x8001;0x8002;0x8003;0x800B}){
+			var hook = setHook(event,event,0,callback,0,0,2/*_WINEVENT_SKIPOWNPROCESS*/);
+			if(!hook){
+				stop();
+				return false;
+			}
+			..table.push(hooks,hook);
+		}
+		bindTray();
+		return true;
+	}
+
+	var resetTray = form.onTaskbarCreated;
+	form.onTaskbarCreated = function(...){
+		resetTray(...);
+		if(callback) bindTray();
+	}
+
+	// 兼容设置、全屏规则和托盘对 imeWatch 的调用。休眠不等于用户暂停。
+	bar.imeWatch = function(active){
+		if(active === null){
+			if(bar.paused) return;
+			active = true;
+		}
+		stop();
+		watch(active);
+		if(!active || !enabled || !start()) return;
+		bar.clearInterval(bar.imeWatchingTimerId);
+		bar.imeWatchingTimerId = null;
+		bar.imePrevState = null;
+		wake();
+	}
+	bar.setAdaptiveWatch = function(value){
+		enabled = value;
+		bar.imeWatch();
+	}
+	if(enabled) bar.imeWatch();
+	return stop;
+}
