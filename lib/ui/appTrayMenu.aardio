@@ -41,14 +41,14 @@ class appTrayMenu{
 		});
 		popmenu.check(id,!..imeBar.paused,0/*_MF_BYCOMMAND*/);
 
-		var id = popmenu.add("自适应输入跟踪",function(id){
-			var enabled = !..config.setting.adaptiveWatch;
-			if(enabled && !winform.msgboxTest('连续 30 秒无输入后停止检测，焦点、光标或任务栏事件会唤醒检测。\n部分输入法休眠后单按 Shift 或 CapsLock 可能要等到移动光标才会更新。\n是否启用？',"自适应输入跟踪")) return;
+		var id = popmenu.add("事件与按键跟踪（实验）",function(id){
+			var enabled = !..config.setting.rawInputWatch;
+			if(enabled && !winform.msgboxTest('启用后将在后台接收键盘设备消息，仅用 Shift 和 CapsLock 松开触发输入状态检测，不记录输入内容。\n焦点、光标和任务栏变化也会触发检测。停用后恢复定时检测。\n是否启用？',"事件与按键跟踪（实验）")) return;
 			..imeBar.setAdaptiveWatch(enabled);
-			..config.setting.adaptiveWatch = enabled;
+			..config.setting.rawInputWatch = enabled;
 			..config.setting.save();
 		});
-		popmenu.check(id,!!..config.setting.adaptiveWatch,0/*_MF_BYCOMMAND*/);
+		popmenu.check(id,!!..config.setting.rawInputWatch,0/*_MF_BYCOMMAND*/);
 		 
 		popmenu.add();//分隔线 
 		

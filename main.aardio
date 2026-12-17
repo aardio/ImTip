@@ -141,8 +141,11 @@ import win.util.tray;
 mainForm.tray = win.util.tray(mainForm)  
 mainForm.tray.tip = "ImTip：桌面助手" //设置鼠标提示 
 
+if(config.setting.imeBarDisabled) imeBar.imeWatch(false);
+else mainForm.chkImeBarDisabled.checked = true;
+
 import app.imeWatch;
-var stopImeWatch = app.imeWatch.attach(mainForm,imeBar,config.setting.adaptiveWatch);
+var stopImeWatch = app.imeWatch.attach(mainForm,imeBar,config.setting.rawInputWatch);
 
 //响应托盘消息
 mainForm.onTrayMessage = {
@@ -443,14 +446,6 @@ if(config.setting.jab){
 } 
 
  
-if(..config.setting.imeBarDisabled){
-	imeBar.imeWatch(false);  
-}
-else {
-	mainForm.chkImeBarDisabled.checked = true; 
-}
-
-
 mainForm.btnClose.oncommand = function(id,event){
     mainForm.close();
 }
