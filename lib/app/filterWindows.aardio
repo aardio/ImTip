@@ -73,6 +73,7 @@ watchFullScreen = function(enabled){
 		if(frmWatchFullscreen){
 			frmWatchFullscreen.close();
 			frmWatchFullscreen = null;
+			..imeBar.setFullScreen(false);
 		}
 		
 		return; 
@@ -82,7 +83,7 @@ watchFullScreen = function(enabled){
 	..win.appBar.regist(frmWatchFullscreen,function(code,param){
 
 		if(code == 2/*_ABN_FULLSCREENAPP*/){
-			..imeBar.imeWatch(!param)
+			..imeBar.setFullScreen(!!param);
 		}
 	}) 
 

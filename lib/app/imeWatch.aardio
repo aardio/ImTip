@@ -1,0 +1,219 @@
+﻿import win.ui;
+
+namespace app.imeWatch;
+
+// 合并同一批 WinEvent，状态变化后仅复查一次，不做周期轮询。
+attach = function(form,bar,enabled){
+	var watch = bar.imeWatch;
+	var wakeMessage = ::RegisterWindowMessage("ImTip.AdaptiveImeWatch");
+	var setHook = ::User32.api("SetWinEventHook","addr(INT,INT,addr,pointer,INT,INT,INT)");
+	var focusHook,caretHook,trayHook,callback,pending;
+	var fullScreen = false;
+	var retryTimer,hideTimer,lastShown,releaseTimer;
+	var register = ::User32.api("RegisterRawInputDevices","bool(struct,INT,INT)");
+	var readInput = ::User32.api("GetRawInputData","INT(addr,INT,struct&,INT&,INT)");
+	var device = {WORD page=1;WORD usage=6;INT flags;ADDR target};
+	var deviceSize = ..raw.sizeof(device);
+	var headerSize = 8 + 2 * ..raw.sizeof("pointer");
+	var packet = {
+		INT kind;INT size;ADDR device;ADDR param;
+		WORD scan;WORD flags;WORD reserved;WORD vk;INT message;INT extra
+	};
+	var packetSize = ..raw.sizeof(packet);
+	var registered,keyPending;
+
+	var unsubscribe = function(){
+		if(registered){
+			device.flags,device.target = 1/*_RIDEV_REMOVE*/,0;
+			register(device,1,deviceSize);
+			registered = false;
+		}
+		keyPending = false;
+		if(releaseTimer){
+			form.clearInterval(releaseTimer);
+			releaseTimer = null;
+		}
+		if(retryTimer) form.clearTimeout(retryTimer);
+		if(hideTimer) form.clearTimeout(hideTimer);
+		retryTimer,hideTimer,lastShown = null,null,null;
+		pending = false;
+		if(focusHook) ::User32.UnhookWinEvent(focusHook);
+		if(caretHook) ::User32.UnhookWinEvent(caretHook);
+		if(trayHook) ::User32.UnhookWinEvent(trayHook);
+		focusHook,caretHook,trayHook = null,null,null;
+	}
+
+	var requestCheck = function(){
+		if(!pending) pending = ::PostMessage(form.hwnd,wakeMessage,0,0);
+	}
+
+	var onEvent = function(hook,event,hwnd,obj){
+		// 已安排的复查会读取最新状态，不重复处理托盘的连续通知。
+		if(!hwnd || pending || retryTimer || !focusHook) return;
+		if(hook == trayHook){
+			if(..win.getClass(hwnd) != "Windows.UI.Input.InputSite.WindowClass") return;
+		}
+		else {
+			if(hook != focusHook && (hook != caretHook || obj != -8/*_OBJID_CARET*/)) return;
+			var foreground = ..win.getForeground();
+			if(hwnd != foreground && !..win.isChild(foreground,hwnd)) return;
+		}
+		requestCheck();
+	}
+
+	var listen = function(event,pid){
+		return setHook(event,event,0,callback,pid : 0,0,2/*_WINEVENT_SKIPOWNPROCESS*/);
+	}
+
+	var bindTray = function(){
+		if(trayHook) ::User32.UnhookWinEvent(trayHook);
+		trayHook = null;
+		var tray = ..win.find("Shell_TrayWnd");
+		var pid = tray && ..win.getProcessId(tray);
+		if(pid) trayHook = listen(0x800C/*_EVENT_OBJECT_NAMECHANGE*/,pid);
+		return trayHook;
+	}
+
+	var subscribe = function(){
+		if(!callback) callback = ..raw.tostdcall(onEvent,"void(addr,INT,addr,int,int,INT,INT)");
+		focusHook = listen(0x8005/*_EVENT_OBJECT_FOCUS*/);
+		caretHook = listen(0x800B/*_EVENT_OBJECT_LOCATIONCHANGE*/);
+		if(!focusHook || !caretHook || !bindTray()){
+			unsubscribe();
+			return false;
+		}
+		device.flags,device.target = 0x100/*_RIDEV_INPUTSINK*/,form.hwnd;
+		registered = register(device,1,deviceSize);
+		if(!registered){
+			unsubscribe();
+			return false;
+		}
+		return true;
+	}
+
+	// stateBar 就地更新 imePrevState；先保存旧值，避免把单纯的光标移动当成切换。
+	var check = function(){
+		var prev = bar.imePrevState;
+		var open,cap,symbol,lang;
+		if(prev) open,cap,symbol,lang = prev.openNative,prev.cap,prev.symbolMode,prev.langId;
+		bar.checkImeState();
+		var state = bar.imePrevState;
+		return state && (open != state.openNative || cap != state.cap
+			|| symbol != state.symbolMode || lang != state.langId);
+	}
+
+	// 只在显示时间变化时重排隐藏操作，光标移动不会延长提示。
+	var update = function(){
+		var changed = check();
+		var state = bar.imePrevState;
+		// stateBar 在按住鼠标切换输入框时推迟显示。只等左键释放，不轮询输入法。
+		if(state && state.lbDownBeginTime && !releaseTimer && ::GetAsyncKeyState(1/*_VK_LBUTTON*/) < 0){
+			releaseTimer = form.setInterval(function(){
+				if(::GetAsyncKeyState(1/*_VK_LBUTTON*/) < 0) return;
+				releaseTimer = null;
+				requestCheck();
+				return false;
+			},25);
+		}
+		var shown = !bar.hide && bar.timeout && state && state.showTime;
+		if(shown != lastShown){
+			if(hideTimer) form.clearTimeout(hideTimer);
+			hideTimer = null;
+			lastShown = shown;
+			if(shown){
+				var remaining = bar.timeout*1000 - ((..time.tick()-shown) >>> 0);
+				hideTimer = form.setTimeout(function(){
+					hideTimer,lastShown = null,null;
+					bar.hide = true;
+				},..math.max(1,remaining));
+			}
+		}
+		return changed;
+	}
+
+	var recheck = function(){
+		retryTimer = null;
+		update();
+	}
+
+	var scheduleRecheck = function(){
+		if(retryTimer) form.clearTimeout(retryTimer);
+		retryTimer = form.setTimeout(recheck,25);
+	}
+
+	var dispatch = function(){
+		pending = false;
+		var fromKey = keyPending;
+		keyPending = false;
+		// 松键通知有时早于输入法完成切换，即使首次读到旧值也复查一次。
+		if(update() || fromKey) scheduleRecheck();
+	}
+
+	form.wndproc = {
+		[0xFF/*_WM_INPUT*/] = function(hwnd,msg,wParam,lParam){
+			if(registered){
+				var bytes,data = readInput(lParam,0x10000003/*_RID_INPUT*/,packet,packetSize,headerSize);
+				if(bytes == packetSize && data.kind == 1/*_RIM_TYPEKEYBOARD*/ && (data.flags & 1/*_RI_KEY_BREAK*/)){
+					var vk = data.vk;
+					if(vk == 0x10/*_VK_SHIFT*/ || vk == 0xA0/*_VK_LSHIFT*/
+						|| vk == 0xA1/*_VK_RSHIFT*/ || vk == 0x14/*_VK_CAPITAL*/){
+						if(retryTimer){
+							// 松键发生在上一轮复查窗口内，仍给输入法完整的切换时间。
+							scheduleRecheck();
+						}
+						else {
+							keyPending = true;
+							requestCheck();
+						}
+					}
+				}
+			}
+			if(wParam == 0) return ::DefWindowProc(hwnd,msg,wParam,lParam);
+			return 0;
+		};
+		[wakeMessage] = function(){
+			if(pending) dispatch();
+			return 0;
+		}
+	}
+	var resetTray = form.onTaskbarCreated;
+	form.onTaskbarCreated = function(...){
+		resetTray(...);
+		if(focusHook && !bindTray()){
+			unsubscribe();
+			watch(true);
+		}
+	}
+
+	bar.imeWatch = function(active){
+		if(active === null){
+			if(bar.paused) return;
+			active = true;
+		}
+		unsubscribe();
+		if(!bar.imeWatchingTimerId) bar.imePrevState = null;
+		watch(active && !fullScreen);
+		bar.paused = !active;
+		if(!active || fullScreen){
+			bar.imeWatchingTimerId = null;
+			return;
+		}
+		// 订阅失败时保留 SDK 的原版定时器，避免输入提示完全失效。
+		if(enabled && subscribe()){
+			bar.clearInterval(bar.imeWatchingTimerId);
+			bar.imeWatchingTimerId = null;
+			dispatch();
+		}
+	}
+	bar.setFullScreen = function(value){
+		if(fullScreen == value) return;
+		fullScreen = value;
+		bar.imeWatch();
+	}
+	bar.setAdaptiveWatch = function(value){
+		enabled = value;
+		bar.imeWatch();
+	}
+	if(enabled) bar.imeWatch();
+	return unsubscribe;
+}
